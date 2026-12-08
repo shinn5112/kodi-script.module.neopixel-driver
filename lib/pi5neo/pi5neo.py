@@ -2,13 +2,22 @@
 pi5neo/pi5neo.py — NeoPixel driver for Raspberry Pi 5 via SPI.
 """
 
-import spidev
+from __future__ import annotations
+
+import functools
+import logging
 import time
 import warnings
-import functools
 from enum import Enum
 from dataclasses import dataclass
 from typing import Optional
+
+try:
+    import spidev
+except ImportError:  # reported with a helpful message when a strip is created
+    spidev = None
+
+log = logging.getLogger(__name__)
 
 
 class EPixelType(Enum):
@@ -47,6 +56,19 @@ def _deprecated(reason: str):
 _BIT_HIGH = 0xF8
 _BIT_LOW = 0xC0
 
+# Encoded bitstream for every possible byte value, built once
+_ENCODED = [
+    [_BIT_HIGH if (value & (1 << (7 - i))) else _BIT_LOW for i in range(8)]
+    for value in range(256)
+]
+
+# The strip latches after the data line stays low for this long (WS2812: 50us, SK6812: 80us)
+_RESET_SECONDS = 100e-6
+
+
+def _clamp(value: int) -> int:
+    return max(0, min(255, int(value)))
+
 
 class Pi5Neo:
     """Drive WS2812 / SK6812 NeoPixel strips from a Raspberry Pi 5 over SPI."""
@@ -64,6 +86,11 @@ class Pi5Neo:
         self.quiet_mode = quiet_mode
         self.spi_speed = spi_speed_khz * 1024 * 8
 
+        if spidev is None:
+            raise ImportError(
+                "Pi5Neo needs the 'spidev' Python module (e.g. 'sudo apt install python3-spidev') "
+                "importable by the Python that runs this code"
+            )
         self.spi = spidev.SpiDev()
 
         if pixel_type in (EPixelType.RGB, EPixelType.GRB):
@@ -73,12 +100,16 @@ class Pi5Neo:
         else:
             raise ValueError(f"Invalid pixel_type: {pixel_type!r}")
 
-        self.raw_data = [0] * (self.num_leds * self.bytes_per_led)
+        # Trailing zero bytes keep the line low after the last LED so that it latches
+        self._reset_bytes = int(_RESET_SECONDS * self.spi_speed / 8) + 1
+        self._led_bytes = self.num_leds * self.bytes_per_led
+        self.raw_data = [0] * (self._led_bytes + self._reset_bytes)
 
         # Each LED gets its own LEDColor instance (avoids shared-reference bug)
         self.led_state: list[LEDColor] = [LEDColor() for _ in range(self.num_leds)]
 
-        if self.open_spi_device(spi_device):
+        self.is_open = self.open_spi_device(spi_device)
+        if self.is_open:
             time.sleep(0.1)
             self.clear_strip()
             self.update_strip()
@@ -94,11 +125,11 @@ class Pi5Neo:
             self.spi.open(bus, device)
             self.spi.max_speed_hz = self.spi_speed
             if not self.quiet_mode:
-                print(f"Opened SPI device: {device_path}")
+                log.info("Opened SPI device: %s", device_path)
             return True
         except Exception as e:
             if not self.quiet_mode:
-                print(f"Failed to open SPI device: {e}")
+                log.error("Failed to open SPI device %s: %s", device_path, e)
             return False
 
     def close(self) -> None:
@@ -107,9 +138,12 @@ class Pi5Neo:
             self.spi.close()
         except Exception:
             pass
+        self.is_open = False
 
     def send_spi_data(self) -> None:
         """Transmit the raw bitstream buffer to the strip via SPI."""
+        if not self.is_open:
+            raise RuntimeError("SPI device is not open")
         self.spi.xfer3(self.raw_data)
 
     # ------------------------------------------------------------------
@@ -118,8 +152,8 @@ class Pi5Neo:
 
     @staticmethod
     def byte_to_bitstream(byte: int) -> list[int]:
-        """Encode a single byte into 8 NeoPixel SPI timing values."""
-        return [_BIT_HIGH if (byte & (1 << (7 - i))) else _BIT_LOW for i in range(8)]
+        """Encode a single byte (clamped to 0-255) into 8 NeoPixel SPI timing values."""
+        return list(_ENCODED[_clamp(byte)])
 
     def color_to_spi_bitstream(
         self,
@@ -131,19 +165,15 @@ class Pi5Neo:
     ) -> list[int]:
         """Convert colour channels to a full NeoPixel SPI bitstream
         ordered according to *pixel_type*."""
-        r = self.byte_to_bitstream(red)
-        g = self.byte_to_bitstream(green)
-        b = self.byte_to_bitstream(blue)
-        w = self.byte_to_bitstream(white)
+        r, g, b = _ENCODED[_clamp(red)], _ENCODED[_clamp(green)], _ENCODED[_clamp(blue)]
 
-        order = {
-            EPixelType.RGB:  (r, g, b),
-            EPixelType.GRB:  (g, r, b),
-            EPixelType.RGBW: (r, g, b, w),
-            EPixelType.GRBW: (g, r, b, w),
-        }
+        if pixel_type in (EPixelType.RGBW, EPixelType.GRBW):
+            w = _ENCODED[_clamp(white)]
+            order = (r, g, b, w) if pixel_type is EPixelType.RGBW else (g, r, b, w)
+        else:
+            order = (r, g, b) if pixel_type is EPixelType.RGB else (g, r, b)
 
-        return [bit for group in order[pixel_type] for bit in group]
+        return [bit for group in order for bit in group]
 
     # Keep around for backwards compat, but steer users to the unified method.
 

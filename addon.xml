@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="script.module.pi5neo" name="Pi5Neo" version="1.1.0" provider-name="shinn5112">
+<addon id="script.module.pi5neo" name="Pi5Neo" version="1.2.0" provider-name="shinn5112">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
   <extension point="xbmc.python.module" library="lib"/>
   <extension point="xbmc.addon.metadata">
-    <summary>Adds the Pi5Neo python library.</summary>
-    <source>https://github.com/vanshksingh/Pi5Neo</source>
     <platform>linux</platform>
+    <summary lang="en_GB">Drive WS2812/SK6812 NeoPixels from a Raspberry Pi 5 over SPI</summary>
+    <description lang="en_GB">Python library for NeoPixel strips on the Raspberry Pi 5, using the SPI bus. Needs SPI enabled and the spidev Python module available to Kodi's Python.</description>
     <license>MIT</license>
+    <source>https://github.com/shinn5112/kodi-script.module.pi5neo</source>
+    <news>1.2.0: Clamp channel values, latch the strip after each frame, clearer errors when spidev is missing or SPI cannot be opened</news>
+    <assets>
+      <icon>resources/icon.png</icon>
+    </assets>
   </extension>
-  <assets>
-   <icon>resources/icon.png</icon>
-  </assets>
 </addon>
